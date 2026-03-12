@@ -1,0 +1,39 @@
+# dependencies
+node_modules/
+venv/
+.pnp
+.pnp.*
+.yarn/*
+backend/venv/
+backend/__pycache__/
+backend/*.pyc
+backend/.env
+
+# next.js
+frontend/.next/
+frontend/out/
+frontend/node_modules/
+frontend/.env*
+
+# production
+build/
+dist/
+
+# misc
+.DS_Store
+*.pem
+*.log
+.vercel
+.gemini/
+brain/
+*.tsbuildinfo
+next-env.d.ts
+
+# tmp files
+/tmp/
+debug_db.py
+debug_db_async.py
+check_users.py
+test_api.py
+upgrade_user.py
+reproduce_422.py
