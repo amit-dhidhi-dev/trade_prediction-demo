@@ -49,6 +49,7 @@ export default function WatchlistPage() {
     { name: 'Watchlist', href: '/watchlist', active: pathname === '/watchlist' },
     { name: 'Portfolio', href: '/portfolio', active: pathname === '/portfolio' },
     { name: 'History', href: '/history', active: pathname === '/history' },
+    { name: 'Backtest', href: '/backtest', active: pathname === '/backtest' },
     { name: 'Pricing', href: '/pricing', active: pathname === '/pricing' },
   ];
 

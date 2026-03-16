@@ -118,3 +118,37 @@ class Watchlist(Base):
 
     user = relationship("User", back_populates="watchlist")
     stock = relationship("Stock")
+
+
+
+
+class BacktestResult(Base):
+    """Stored result of a backtesting run."""
+    __tablename__ = "backtest_results"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    stock_symbol = Column(String, nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    strategy = Column(String, default="MA_Crossover")  # strategy name
+    total_return_pct = Column(Float, nullable=True)
+    win_rate_pct = Column(Float, nullable=True)
+    max_drawdown_pct = Column(Float, nullable=True)
+    total_trades = Column(Integer, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    user = relationship("User")
+
+
+class SentimentData(Base):
+    """News/social sentiment data per stock per day."""
+    __tablename__ = "sentiment_data"
+    id = Column(Integer, primary_key=True, index=True)
+    stock_id = Column(Integer, ForeignKey("stocks.id"), nullable=False)
+    date = Column(Date, index=True)
+    score = Column(Float, nullable=True)   # -1.0 (bearish) to +1.0 (bullish)
+    headline = Column(String, nullable=True)
+    source = Column(String, nullable=True)
+    url = Column(String, nullable=True)
+
+    stock = relationship("Stock")

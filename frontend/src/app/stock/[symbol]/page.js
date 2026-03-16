@@ -10,6 +10,7 @@ export default function StockDetailPage() {
   const params = useParams();
   const symbol = params.symbol || "UNKNOWN";
   const [stock, setStock] = useState(null);
+  const [sentiment, setSentiment] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
   const chartContainerRef = useRef(null);
@@ -20,16 +21,20 @@ export default function StockDetailPage() {
     const fetchStockData = async () => {
       try {
         const token = localStorage.getItem('tradeiq_token');
-        const [detailsRes, historyRes] = await Promise.all([
+        const [detailsRes, historyRes, sentimentRes] = await Promise.all([
           axios.get(`http://localhost:8000/api/predictions/${symbol}`, {
             headers: { Authorization: `Bearer ${token}` }
           }),
           axios.get(`http://localhost:8000/api/stocks/${symbol}/history`, {
             headers: { Authorization: `Bearer ${token}` }
-          })
+          }),
+          axios.get(`http://localhost:8000/api/sentiment/${symbol}`, {
+            headers: { Authorization: `Bearer ${token}` }
+          }).catch(() => ({ data: null }))
         ]);
         
         setStock(detailsRes.data);
+        if (sentimentRes.data) setSentiment(sentimentRes.data);
         
         if (chartContainerRef.current && historyRes.data.length > 0) {
           // Clean up old chart if exists
@@ -151,6 +156,7 @@ export default function StockDetailPage() {
             <Link href="/dashboard" className="text-[9px] md:text-[10px] font-black uppercase tracking-[0.2em] text-white/40 hover:text-accent-blue transition-all whitespace-nowrap">Terminal</Link>
             <Link href="/watchlist" className="text-[9px] md:text-[10px] font-black uppercase tracking-[0.2em] text-white/40 hover:text-accent-blue transition-all whitespace-nowrap">Watchlist</Link>
             <Link href="/portfolio" className="text-[9px] md:text-[10px] font-black uppercase tracking-[0.2em] text-white/40 hover:text-accent-blue transition-all whitespace-nowrap">Portfolio</Link>
+            <Link href="/backtest" className="text-[9px] md:text-[10px] font-black uppercase tracking-[0.2em] text-white/40 hover:text-accent-blue transition-all whitespace-nowrap">Backtest</Link>
           </div>
           <div className="text-[9px] md:text-[10px] font-black uppercase tracking-[0.2em] text-accent-blue hidden sm:block">Neural_Link_Active</div>
         </nav>
@@ -259,6 +265,52 @@ export default function StockDetailPage() {
                    </div>
                  </div>
               </div>
+
+              {/* Sentiment Module */}
+              {sentiment && (
+                <div className="glass-card border-white/5 rounded-[2rem] md:rounded-[3rem] p-6 md:p-8">
+                  <h3 className="text-[11px] md:text-xs font-black text-white uppercase tracking-[0.3em] mb-5 border-b border-white/5 pb-4">Sentiment_Analysis</h3>
+                  
+                  {/* Gauge */}
+                  <div className="flex items-center gap-4 mb-5">
+                    <div className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest border ${
+                      sentiment.label === 'BULLISH' ? 'bg-accent-emerald/10 text-accent-emerald border-accent-emerald/20' :
+                      sentiment.label === 'BEARISH' ? 'bg-accent-crimson/10 text-accent-crimson border-accent-crimson/20' :
+                      'bg-white/5 text-white/50 border-white/10'
+                    }`}>{sentiment.label}</div>
+                    <div className="text-2xl font-black italic tracking-tighter text-white">
+                      {sentiment.average_score > 0 ? '+' : ''}{sentiment.average_score}
+                    </div>
+                  </div>
+
+                  {/* Score Bar */}
+                  <div className="w-full h-1.5 bg-white/5 rounded-full mb-5 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        sentiment.average_score >= 0.2 ? 'bg-accent-emerald' :
+                        sentiment.average_score <= -0.2 ? 'bg-accent-crimson' : 'bg-white/30'
+                      }`}
+                      style={{ width: `${Math.abs(sentiment.average_score) * 100}%`, marginLeft: sentiment.average_score < 0 ? 'auto' : 0 }}
+                    />
+                  </div>
+
+                  {/* Headlines */}
+                  <div className="space-y-2">
+                    {sentiment.items.slice(0, 4).map((item, i) => (
+                      <div key={i} className="flex items-start gap-3 p-3 rounded-xl bg-white/5 hover:bg-white/8 transition-all">
+                        <span className={`shrink-0 mt-0.5 w-2 h-2 rounded-full ${
+                          item.score >= 0.2 ? 'bg-accent-emerald' :
+                          item.score <= -0.2 ? 'bg-accent-crimson' : 'bg-white/30'
+                        }`} />
+                        <div>
+                          <p className="text-[9px] font-bold text-white/70 leading-snug">{item.headline}</p>
+                          <p className="text-[8px] font-black text-white/20 uppercase tracking-widest mt-1">{item.source} · {item.date}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Technical Grid */}
               <div className="glass-card border-white/5 rounded-[2rem] md:rounded-[3rem] p-6 md:p-10">

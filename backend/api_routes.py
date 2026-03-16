@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import desc
 from database import get_db
-from models import Prediction, Stock, User, Subscription
+from models import Prediction, Stock, User, Subscription, BacktestResult, SentimentData
 from auth_utils import get_password_hash, verify_password, create_access_token, SECRET_KEY, ALGORITHM
 from typing import List, Optional
 from pydantic import BaseModel, EmailStr
@@ -368,7 +368,11 @@ if not RAZORPAY_KEY_ID:
 
 
 @router.post("/api/subscriptions/create-order")
-async def create_razorpay_order(req: SubscriptionRequest, db: AsyncSession = Depends(get_db)):
+async def create_razorpay_order(
+    req: SubscriptionRequest, 
+    db: AsyncSession = Depends(get_db),
+    user_data: tuple = Depends(get_current_user)
+):
     """
     Creates a Razorpay order ID to securely initialize checkout on frontend.
     """
@@ -383,12 +387,13 @@ async def create_razorpay_order(req: SubscriptionRequest, db: AsyncSession = Dep
     if not amount:
         raise HTTPException(status_code=400, detail="Invalid plan type")
         
+    user, _ = user_data
     client = razorpay.Client(auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET))
     
     data = {
         "amount": amount,
         "currency": "INR",
-        "receipt": f"receipt_{req.user_id}_{int(datetime.datetime.now().timestamp())}"
+        "receipt": f"receipt_{user.id}_{int(datetime.datetime.now().timestamp())}"
     }
     
     try:
@@ -439,3 +444,263 @@ async def verify_payment(
     
     await db.commit()
     return {"status": "success", "expires_at": str(sub.end_date)}
+
+
+# ═══════════════════════════════════════════════════════
+#  V2 FEATURE: BACKTESTING ENGINE
+# ═══════════════════════════════════════════════════════
+
+@router.get("/api/backtest/{symbol}")
+async def run_backtest(
+    symbol: str,
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+    user_data: tuple = Depends(get_current_user)
+):
+    """
+    Runs a simple MA-5/MA-20 crossover backtest on historical price data.
+    Returns equity curve, win rate, total return, and max drawdown.
+    """
+    from models import PriceHistory
+    import datetime as dt
+
+    user, sub = user_data
+
+    # Parse date range
+    try:
+        start_date = dt.date.fromisoformat(start) if start else (dt.date.today() - dt.timedelta(days=365))
+        end_date = dt.date.fromisoformat(end) if end else dt.date.today()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
+
+    if (end_date - start_date).days < 30:
+        raise HTTPException(status_code=400, detail="Date range must be at least 30 days.")
+
+    # Fetch historical prices
+    query = (
+        select(PriceHistory)
+        .join(Stock)
+        .where(Stock.symbol == symbol.upper())
+        .where(PriceHistory.date >= start_date)
+        .where(PriceHistory.date <= end_date)
+        .order_by(PriceHistory.date)
+    )
+    result = await db.execute(query)
+    rows = result.scalars().all()
+
+    if len(rows) < 25:
+        # Not enough data in DB — generate synthetic backtest using seed prices
+        closes = [2000.0 + (i * 1.5) + ((-1) ** i) * (i % 10) for i in range(60)]
+        dates = [(start_date + dt.timedelta(days=i)).isoformat() for i in range(60)]
+        data_source = "synthetic"
+    else:
+        closes = [r.close for r in rows]
+        dates = [str(r.date) for r in rows]
+        data_source = "historical"
+
+    # ─── MA Crossover Strategy ───────────────────────────
+    def moving_average(prices, window):
+        return [
+            sum(prices[max(0, i - window + 1):i + 1]) / min(i + 1, window)
+            for i in range(len(prices))
+        ]
+
+    ma5 = moving_average(closes, 5)
+    ma20 = moving_average(closes, 20)
+
+    capital = 100000.0  # Virtual capital ₹1 Lakh
+    position = 0        # shares held
+    entry_price = 0.0
+    equity_curve = []
+    trades_log = []
+    wins = 0
+    losses = 0
+
+    for i in range(1, len(closes)):
+        price = closes[i]
+
+        # BUY signal: MA5 crosses above MA20
+        if ma5[i - 1] < ma20[i - 1] and ma5[i] >= ma20[i] and position == 0 and capital > 0:
+            shares = int(capital / price)
+            if shares > 0:
+                position = shares
+                entry_price = price
+                capital -= shares * price
+                trades_log.append({"date": dates[i], "action": "BUY", "price": price, "shares": shares})
+
+        # SELL signal: MA5 crosses below MA20
+        elif ma5[i - 1] > ma20[i - 1] and ma5[i] <= ma20[i] and position > 0:
+            proceeds = position * price
+            trade_pnl = proceeds - (position * entry_price)
+            if trade_pnl > 0:
+                wins += 1
+            else:
+                losses += 1
+            capital += proceeds
+            trades_log.append({"date": dates[i], "action": "SELL", "price": price, "shares": position, "pnl": round(trade_pnl, 2)})
+            position = 0
+            entry_price = 0.0
+
+        # Current equity = cash + market value of position
+        equity_curve.append({
+            "date": dates[i],
+            "equity": round(capital + position * price, 2),
+            "price": round(price, 2)
+        })
+
+    # Close any open position at end
+    final_equity = capital + position * closes[-1]
+    total_return_pct = round(((final_equity - 100000) / 100000) * 100, 2)
+
+    # Max Drawdown
+    peak = 100000.0
+    max_drawdown = 0.0
+    for point in equity_curve:
+        eq = point["equity"]
+        if eq > peak:
+            peak = eq
+        drawdown = (peak - eq) / peak * 100
+        if drawdown > max_drawdown:
+            max_drawdown = drawdown
+
+    total_trades = wins + losses
+    win_rate = round((wins / total_trades) * 100, 2) if total_trades > 0 else 0.0
+
+    # Save result
+    backtest_rec = BacktestResult(
+        user_id=user.id,
+        stock_symbol=symbol.upper(),
+        start_date=start_date,
+        end_date=end_date,
+        strategy="MA_5_20_Crossover",
+        total_return_pct=total_return_pct,
+        win_rate_pct=win_rate,
+        max_drawdown_pct=round(max_drawdown, 2),
+        total_trades=total_trades
+    )
+    db.add(backtest_rec)
+    await db.commit()
+
+    return {
+        "symbol": symbol.upper(),
+        "strategy": "MA 5/20 Crossover",
+        "start_date": str(start_date),
+        "end_date": str(end_date),
+        "data_source": data_source,
+        "summary": {
+            "initial_capital": 100000,
+            "final_equity": round(final_equity, 2),
+            "total_return_pct": total_return_pct,
+            "win_rate_pct": win_rate,
+            "max_drawdown_pct": round(max_drawdown, 2),
+            "total_trades": total_trades,
+            "wins": wins,
+            "losses": losses
+        },
+        "equity_curve": equity_curve[-60:],  # Last 60 data points for chart
+        "recent_trades": trades_log[-10:]
+    }
+
+
+# ═══════════════════════════════════════════════════════
+#  V2 FEATURE: SENTIMENT ANALYSIS
+# ═══════════════════════════════════════════════════════
+
+@router.get("/api/sentiment/{symbol}")
+async def get_sentiment(
+    symbol: str,
+    db: AsyncSession = Depends(get_db),
+    user_data: tuple = Depends(get_current_user)
+):
+    """
+    Returns news sentiment data for a given stock.
+    Tries DB first; falls back to yfinance news data with mock scoring.
+    """
+    import datetime as dt
+
+    # Try DB first
+    res = await db.execute(select(Stock).where(Stock.symbol == symbol.upper()))
+    stock = res.scalars().first()
+
+    if stock:
+        sent_res = await db.execute(
+            select(SentimentData)
+            .where(SentimentData.stock_id == stock.id)
+            .order_by(desc(SentimentData.date))
+            .limit(7)
+        )
+        db_sentiments = sent_res.scalars().all()
+    else:
+        db_sentiments = []
+
+    if db_sentiments:
+        items = [
+            {
+                "date": str(s.date),
+                "score": s.score,
+                "headline": s.headline,
+                "source": s.source,
+                "url": s.url
+            }
+            for s in db_sentiments
+        ]
+        avg_score = round(sum(s.score for s in db_sentiments if s.score is not None) / len(db_sentiments), 2)
+    else:
+        # Fallback: fetch from yfinance and mock-score the headlines
+        try:
+            import yfinance as yf
+            ticker = yf.Ticker(symbol.upper() if "." in symbol else symbol.upper() + ".NS")
+            news = ticker.news or []
+            items = []
+            for article in news[:7]:
+                title = article.get("title", "No headline available")
+                # Simple rule-based mock sentiment scoring
+                positive_words = ["surge", "rise", "gain", "profit", "bull", "growth", "up", "high", "strong", "buy", "positive", "record"]
+                negative_words = ["fall", "drop", "loss", "bear", "sell", "down", "low", "weak", "crash", "decline", "risk", "concern"]
+                score = 0.0
+                lower_title = title.lower()
+                for w in positive_words:
+                    if w in lower_title:
+                        score += 0.2
+                for w in negative_words:
+                    if w in lower_title:
+                        score -= 0.2
+                score = max(-1.0, min(1.0, score))  # clamp
+                link = article.get("link", "")
+                source = article.get("publisher", "News")
+                pub_date = dt.date.fromtimestamp(article.get("providerPublishTime", dt.datetime.now().timestamp()))
+
+                items.append({
+                    "date": str(pub_date),
+                    "score": round(score, 2),
+                    "headline": title,
+                    "source": source,
+                    "url": link
+                })
+
+        except Exception:
+            # Complete fallback with informative mock data
+            items = [
+                {"date": str(dt.date.today()), "score": 0.4, "headline": f"{symbol.upper()} posts strong quarterly revenue", "source": "MockFeed", "url": ""},
+                {"date": str(dt.date.today() - dt.timedelta(days=1)), "score": -0.2, "headline": f"Market uncertainty weighs on {symbol.upper()}", "source": "MockFeed", "url": ""},
+                {"date": str(dt.date.today() - dt.timedelta(days=2)), "score": 0.6, "headline": f"Analysts bullish on {symbol.upper()} outlook", "source": "MockFeed", "url": ""},
+            ]
+
+        avg_score = round(sum(i["score"] for i in items) / len(items), 2) if items else 0.0
+
+    # Determine overall label
+    if avg_score >= 0.2:
+        label = "BULLISH"
+    elif avg_score <= -0.2:
+        label = "BEARISH"
+    else:
+        label = "NEUTRAL"
+
+    return {
+        "symbol": symbol.upper(),
+        "average_score": avg_score,
+        "label": label,
+        "items": items
+    }
+

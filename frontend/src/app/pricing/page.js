@@ -22,11 +22,23 @@ export default function PricingPage() {
     setIsProcessing(true);
     
     try {
+      const token = localStorage.getItem('tradeiq_token');
       const storedUser = JSON.parse(localStorage.getItem('tradeiq_user') || '{}');
 
+      if (!token || !storedUser.id) {
+        showToast("AUTH_REQUIRED: Please sign in to activate this node.", "error");
+        setIsProcessing(false);
+        router.push('/login');
+        return;
+      }
+
       const { data: orderData } = await axios.post('http://localhost:8000/api/subscriptions/create-order', {
-        user_id: String(storedUser.id || storedUser.email || 'anonymous'),
+        user_id: String(storedUser.id),
         plan_type: planType
+      }, {
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
       });
       
       const verifyPayment = async (paymentData) => {
